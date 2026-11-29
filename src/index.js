@@ -64,17 +64,29 @@ async function runIndexNowJob(env) {
   log.push(`Found ${newUrls.length} new URL(s):`);
   newUrls.forEach((u) => log.push(`  + ${u}`));
 
-  const submitResult = await submitToIndexNow(newUrls);
-  log.push(`IndexNow response: ${submitResult.status}`);
-  log.push(submitResult.body);
-
-  if (submitResult.status === 200 || submitResult.status === 202) {
-    newUrls.forEach((u) => seenUrls.add(u));
-    await env.INDEXNOW_KV.put(SEEN_URLS_KV_KEY, JSON.stringify([...seenUrls]));
-    log.push("Successfully submitted and updated seen-urls record.");
-  } else {
-    log.push("Submission failed — seen-urls record not updated, will retry next run.");
+  // Submit in small batches with pauses: one bulk POST of every URL
+  // triggers HTTP 429 and nothing gets recorded. Save progress after
+  // each accepted batch so a 429 never loses earlier batches.
+  const BATCH_SIZE = 10;
+  let accepted = 0;
+  for (let i = 0; i < newUrls.length; i += BATCH_SIZE) {
+    const batch = newUrls.slice(i, i + BATCH_SIZE);
+    const submitResult = await submitToIndexNow(batch);
+    log.push(`Batch ${Math.floor(i / BATCH_SIZE) + 1}: IndexNow response ${submitResult.status}`);
+    if (submitResult.status === 200 || submitResult.status === 202) {
+      batch.forEach((u) => seenUrls.add(u));
+      accepted += batch.length;
+      await env.INDEXNOW_KV.put(SEEN_URLS_KV_KEY, JSON.stringify([...seenUrls]));
+    } else {
+      log.push(submitResult.body);
+      log.push("Batch failed — progress so far saved, remaining URLs retry next run.");
+      break;
+    }
+    if (i + BATCH_SIZE < newUrls.length) {
+      await new Promise((r) => setTimeout(r, 1000));
+    }
   }
+  log.push(`Accepted ${accepted} of ${newUrls.length} new URL(s).`);
 
   return { log };
 }
