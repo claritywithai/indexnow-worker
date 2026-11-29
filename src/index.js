@@ -64,25 +64,31 @@ async function runIndexNowJob(env) {
   log.push(`Found ${newUrls.length} new URL(s):`);
   newUrls.forEach((u) => log.push(`  + ${u}`));
 
-  // Submit in small batches with pauses: one bulk POST of every URL
-  // triggers HTTP 429 and nothing gets recorded. Save progress after
-  // each accepted batch so a 429 never loses earlier batches.
-  const BATCH_SIZE = 10;
+  // Submit one URL at a time with pauses. Bulk POST submissions and
+  // even small POST batches returned HTTP 429, while one-by-one GET
+  // submissions were accepted. Save progress after every accepted URL
+  // so a rate limit never loses earlier progress. Cap each run to stay
+  // inside Worker subrequest limits; the next run continues the rest.
+  const MAX_PER_RUN = 40;
+  const toSubmit = newUrls.slice(0, MAX_PER_RUN);
+  if (newUrls.length > toSubmit.length) {
+    log.push(`Submitting ${toSubmit.length} URL(s) this run; ${newUrls.length - toSubmit.length} remain for the next run.`);
+  }
   let accepted = 0;
-  for (let i = 0; i < newUrls.length; i += BATCH_SIZE) {
-    const batch = newUrls.slice(i, i + BATCH_SIZE);
-    const submitResult = await submitToIndexNow(batch);
-    log.push(`Batch ${Math.floor(i / BATCH_SIZE) + 1}: IndexNow response ${submitResult.status}`);
+  for (let i = 0; i < toSubmit.length; i++) {
+    const url = toSubmit[i];
+    const submitResult = await submitToIndexNow(url);
+    log.push(`URL ${i + 1}/${toSubmit.length}: IndexNow response ${submitResult.status}`);
     if (submitResult.status === 200 || submitResult.status === 202) {
-      batch.forEach((u) => seenUrls.add(u));
-      accepted += batch.length;
+      seenUrls.add(url);
+      accepted += 1;
       await env.INDEXNOW_KV.put(SEEN_URLS_KV_KEY, JSON.stringify([...seenUrls]));
     } else {
       log.push(submitResult.body);
-      log.push("Batch failed — progress so far saved, remaining URLs retry next run.");
+      log.push("Submission stopped — progress so far saved, remaining URLs retry next run.");
       break;
     }
-    if (i + BATCH_SIZE < newUrls.length) {
+    if (i + 1 < toSubmit.length) {
       await new Promise((r) => setTimeout(r, 1000));
     }
   }
@@ -121,18 +127,15 @@ async function getSeenUrls(env) {
   }
 }
 
-async function submitToIndexNow(urls) {
-  const payload = {
-    host: HOST,
+async function submitToIndexNow(url) {
+  const params = new URLSearchParams({
+    url,
     key: INDEXNOW_KEY,
     keyLocation: KEY_LOCATION,
-    urlList: urls,
-  };
+  });
 
-  const resp = await fetch(INDEXNOW_ENDPOINT, {
-    method: "POST",
-    headers: { "Content-Type": "application/json; charset=utf-8" },
-    body: JSON.stringify(payload),
+  const resp = await fetch(`${INDEXNOW_ENDPOINT}?${params.toString()}`, {
+    method: "GET",
   });
 
   const body = await resp.text();
