@@ -3,7 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-01-01"
 
 routes = [
-  { pattern = "www.claritywithai.org/3d29f2e57c0af6bfc57701004ab526d6.txt", zone_name = "claritywithai.org" },
+  { pattern = "www.claritywithai.org/c021679b24ca49dc8084c1f80a69e673.txt", zone_name = "claritywithai.org" },
   { pattern = "www.claritywithai.org/run-indexnow", zone_name = "claritywithai.org" }
 ]
 
